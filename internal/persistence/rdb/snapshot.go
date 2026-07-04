@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"log"
 	"os"
 	"time"
 
 	"redis-go/internal/protocol/resp"
 	"redis-go/internal/storage"
 	"redis-go/internal/storage/shard"
+	"redis-go/pkg/logger"
 )
 
 const (
@@ -61,7 +61,7 @@ func (rs *Saver) BgSave(ctx context.Context, targetPath string) error {
 			select {
 			case s.GetSnapshotChan() <- &storage.SnapshotRequest{EntryChan: entryChan, DoneChan: doneChan}:
 			default:
-				log.Printf("Warning: Shard %d snapshot queue is full", shardIdx)
+				logger.Log.Warn().Int("shard", shardIdx).Msg("Shard snapshot queue is full")
 			}
 			return resp.NewSimpleString("OK")
 		})
@@ -74,7 +74,7 @@ func (rs *Saver) writerWorker(targetPath string, entryChan chan storage.Snapshot
 	tmpPath := targetPath + ".tmp"
 	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
-		log.Printf("RDB error: failed to open temp file: %v", err)
+		logger.Log.Error().Err(err).Msg("RDB error: failed to open temp file")
 		return
 	}
 
@@ -106,11 +106,11 @@ func (rs *Saver) writerWorker(targetPath string, entryChan chan storage.Snapshot
 	_ = file.Close()
 
 	if err := os.Rename(tmpPath, targetPath); err != nil {
-		log.Printf("RDB error: failed to rename temp file: %v", err)
+		logger.Log.Error().Err(err).Msg("RDB error: failed to rename temp file")
 		return
 	}
 
-	log.Printf("RDB snapshot saved successfully to %s", targetPath)
+	logger.Log.Info().Str("path", targetPath).Msg("RDB snapshot saved successfully")
 }
 
 func (rs *Saver) writeEntry(w io.Writer, entry storage.SnapshotEntry) {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,16 +12,20 @@ import (
 	"redis-go/internal/protocol/command"
 	"redis-go/internal/storage/data"
 	"redis-go/internal/storage/shard"
+	"redis-go/pkg/logger"
 )
 
 func main() {
+	// Initialize logger configuration
+	logger.Init()
+
 	port := "6379"
 	if p := os.Getenv("PORT"); p != "" {
 		port = p
 	}
 	addr := fmt.Sprintf("0.0.0.0:%s", port)
 
-	log.Printf("Initializing redis-go server...")
+	logger.Log.Info().Msg("Initializing redis-go server...")
 
 	// 1. Initialize command registry
 	// SOLID: Instantiates command dependencies.
@@ -48,41 +51,41 @@ func main() {
 	rdbPath := "dump.rdb"
 	aofPath := "appendonly.aof"
 
-	log.Println("Checking for existing persistence files...")
+	logger.Log.Info().Msg("Checking for existing persistence files...")
 	if err := rdb.Load(rdbPath, store); err != nil {
-		log.Printf("Warning: failed to load RDB snapshot: %v", err)
+		logger.Log.Warn().Err(err).Msg("failed to load RDB snapshot")
 	} else {
-		log.Println("RDB snapshot loaded (if present).")
+		logger.Log.Info().Msg("RDB snapshot loaded (if present).")
 	}
 
 	if err := aof.Replay(aofPath, registry, store); err != nil {
-		log.Printf("Warning: failed to replay AOF log: %v", err)
+		logger.Log.Warn().Err(err).Msg("failed to replay AOF log")
 	} else {
-		log.Println("AOF replay complete (if present).")
+		logger.Log.Info().Msg("AOF replay complete (if present).")
 	}
 
 	// 4. Initialize AOF writer (default sync mode: everysec)
 	aofWriter, err := aof.NewWriter(aofPath, "everysec")
 	if err != nil {
-		log.Fatalf("Failed to initialize AOF writer: %v", err)
+		logger.Log.Fatal().Err(err).Msg("Failed to initialize AOF writer")
 	}
 
 	// 5. Initialize TCP server
 	srv := network.NewServer(addr, registry, store, aofWriter)
 	if err := srv.Start(); err != nil {
-		log.Fatalf("Failed to start server: %v", err)
+		logger.Log.Fatal().Err(err).Msg("Failed to start server")
 	}
 
-	log.Printf("Server listening on %s (16 shards, 16 DBs ready)", addr)
+	logger.Log.Info().Msgf("Server listening on %s (16 shards, 16 DBs ready)", addr)
 
 	// 6. Graceful shutdown handling
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	<-sigChan
 
-	log.Println("Shutting down server gracefully...")
+	logger.Log.Info().Msg("Shutting down server gracefully...")
 	srv.Stop()
 	aofWriter.Close()
 	store.Stop()
-	log.Println("Server stopped.")
+	logger.Log.Info().Msg("Server stopped.")
 }

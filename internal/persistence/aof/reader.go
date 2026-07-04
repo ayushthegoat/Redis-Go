@@ -3,12 +3,12 @@ package aof
 import (
 	"context"
 	"io"
-	"log"
 	"os"
 	"strings"
 
 	"redis-go/internal/protocol/command"
 	"redis-go/internal/protocol/resp"
+	"redis-go/pkg/logger"
 )
 
 // ReplaySession implements command.Session to simulate client context during command replay.
@@ -66,7 +66,7 @@ func Replay(filepath string, registry *command.Registry, store command.Storage) 
 
 		cmd, exists := registry.Lookup(cmdName)
 		if !exists {
-			log.Printf("AOF Replay warning: unknown command '%s' encountered, skipping", cmdName)
+			logger.Log.Warn().Str("command", cmdName).Msg("unknown command encountered, skipping during AOF replay")
 			continue
 		}
 
@@ -75,6 +75,6 @@ func Replay(filepath string, registry *command.Registry, store command.Storage) 
 		count++
 	}
 
-	log.Printf("AOF Replay complete: replayed %d commands successfully", count)
+	logger.Log.Info().Int("count", count).Msg("AOF Replay complete")
 	return nil
 }

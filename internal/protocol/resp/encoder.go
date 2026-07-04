@@ -2,161 +2,119 @@ package resp
 
 import (
 	"bufio"
-	"fmt"
+	"errors"
 	"io"
 	"strconv"
+	"sync"
 )
 
+var errUnknownType = errors.New("unknown RESP type")
+
+// pre-allocated byte slices for common responses
 var (
-	crlf      = []byte("\r\n")
-	nullBulk  = []byte("$-1\r\n")
-	nullArray = []byte("*-1\r\n")
+	okBytes        = []byte("+OK\r\n")
+	pongBytes      = []byte("+PONG\r\n")
+	nullBytes      = []byte("$-1\r\n")
+	nullArrayBytes = []byte("*-1\r\n")
+	errPrefix      = []byte("-ERR ")
+	crlf           = []byte("\r\n")
 )
 
-// Encoder writes RESP values to an io.Writer.
-// LLD Design: Implements Buffered Serialized Stream Writing.
-// To maximize I/O performance and minimize system calls (write syscalls),
-// the encoder buffers outgoing RESP bytes using bufio.Writer and flushes them
-// to the network socket in one batch at the end of each command execution.
-// SOLID: Adheres to SRP by handling only formatting/serialization.
+// Encoder with reusable buffer and buffered writer
 type Encoder struct {
 	writer *bufio.Writer
+	buf    []byte    // reusable buffer
+	pool   sync.Pool // buffer pool for large payloads
 }
 
-// NewEncoder creates a new RESP encoder wrapping the provided io.Writer.
-// Using a buffered writer is critical for achieving >30,000 ops/sec throughput.
 func NewEncoder(w io.Writer) *Encoder {
 	return &Encoder{
 		writer: bufio.NewWriter(w),
+		buf:    make([]byte, 0, 4096), // 4KB initial buffer
+		pool: sync.Pool{
+			New: func() interface{} {
+				return make([]byte, 0, 8192)
+			},
+		},
 	}
 }
 
-// Encode writes a RESP value to the buffer.
-func (e *Encoder) Encode(v Value) error {
-	var err error
-	switch v.Type {
-	case TypeSimpleString:
-		err = e.EncodeSimpleString(v.Str)
-	case TypeError:
-		err = e.EncodeErrorString(v.Str)
-	case TypeInteger:
-		err = e.EncodeInteger(v.Integer)
-	case TypeBulkString:
-		if v.Null {
-			err = e.EncodeNull()
-		} else {
-			err = e.EncodeBulkString(v.Bulk)
-		}
-	case TypeArray:
-		if v.Null {
-			err = e.EncodeNullArray()
-		} else {
-			err = e.EncodeArray(v.Array)
-		}
-	default:
-		return fmt.Errorf("unknown RESP type: %c", v.Type)
+// EncodeSimpleString writes "+OK\r\n" - optimized for common case
+func (e *Encoder) EncodeSimpleString(s string) error {
+	// Fast path for common responses
+	if s == "OK" {
+		_, err := e.writer.Write(okBytes)
+		return err
 	}
+	if s == "PONG" {
+		_, err := e.writer.Write(pongBytes)
+		return err
+	}
+
+	// General case with buffer reuse
+	e.buf = e.buf[:0]
+	e.buf = append(e.buf, '+')
+	e.buf = append(e.buf, s...)
+	e.buf = append(e.buf, '\r', '\n')
+	_, err := e.writer.Write(e.buf)
 	return err
 }
 
-// Flush writes any buffered data to the underlying io.Writer.
-func (e *Encoder) Flush() error {
-	return e.writer.Flush()
-}
-
-// EncodeSimpleString writes a Simple String (+OK\r\n).
-func (e *Encoder) EncodeSimpleString(s string) error {
-	if err := e.writeByte(byte(TypeSimpleString)); err != nil {
-		return err
-	}
-	if _, err := e.writer.WriteString(s); err != nil {
-		return err
-	}
-	return e.writeCRLF()
-}
-
-// EncodeError writes an Error value (-ERR message\r\n).
-func (e *Encoder) EncodeError(err error) error {
-	msg := "ERR unknown"
-	if err != nil {
-		msg = err.Error()
-	}
-	return e.EncodeErrorString(msg)
-}
-
-// EncodeErrorString writes an Error value from a string (-ERR message\r\n).
-func (e *Encoder) EncodeErrorString(s string) error {
-	if err := e.writeByte(byte(TypeError)); err != nil {
-		return err
-	}
-	if _, err := e.writer.WriteString(s); err != nil {
-		return err
-	}
-	return e.writeCRLF()
-}
-
-// EncodeInteger writes an Integer value (:1000\r\n).
-func (e *Encoder) EncodeInteger(n int64) error {
-	if err := e.writeByte(byte(TypeInteger)); err != nil {
-		return err
-	}
-	if _, err := e.writer.WriteString(strconv.FormatInt(n, 10)); err != nil {
-		return err
-	}
-	return e.writeCRLF()
-}
-
-// EncodeBulkString writes a Bulk String ($6\r\nfoobar\r\n).
+// EncodeBulkString optimized with direct buffer writes
 func (e *Encoder) EncodeBulkString(b []byte) error {
 	if b == nil {
-		return e.EncodeNull()
-	}
-	if err := e.writeByte(byte(TypeBulkString)); err != nil {
+		_, err := e.writer.Write(nullBytes)
 		return err
 	}
-	if _, err := e.writer.WriteString(strconv.Itoa(len(b))); err != nil {
-		return err
-	}
-	if err := e.writeCRLF(); err != nil {
-		return err
-	}
-	if _, err := e.writer.Write(b); err != nil {
-		return err
-	}
-	return e.writeCRLF()
-}
 
-// EncodeString writes a Go string as a Bulk String ($6\r\nfoobar\r\n).
-func (e *Encoder) EncodeString(s string) error {
-	return e.EncodeBulkString([]byte(s))
-}
+	// Get buffer from pool for large payloads
+	var buf []byte
+	if len(b) > 1024 {
+		buf = e.pool.Get().([]byte)
+		defer e.pool.Put(buf)
+	} else {
+		buf = e.buf[:0]
+	}
 
-// EncodeNull writes a Null Bulk String ($-1\r\n).
-func (e *Encoder) EncodeNull() error {
-	_, err := e.writer.Write(nullBulk)
+	// Build: $<len>\r\n<data>\r\n
+	buf = append(buf, '$')
+	buf = strconv.AppendInt(buf, int64(len(b)), 10)
+	buf = append(buf, '\r', '\n')
+	buf = append(buf, b...)
+	buf = append(buf, '\r', '\n')
+
+	_, err := e.writer.Write(buf)
 	return err
 }
 
-// EncodeNullArray writes a Null Array (*-1\r\n).
-func (e *Encoder) EncodeNullArray() error {
-	_, err := e.writer.Write(nullArray)
+// EncodeInteger optimized
+func (e *Encoder) EncodeInteger(n int64) error {
+	e.buf = e.buf[:0]
+	e.buf = append(e.buf, ':')
+	e.buf = strconv.AppendInt(e.buf, n, 10)
+	e.buf = append(e.buf, '\r', '\n')
+	_, err := e.writer.Write(e.buf)
 	return err
 }
 
-// EncodeArray writes an Array (*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n).
+// EncodeArray optimized
 func (e *Encoder) EncodeArray(arr []Value) error {
 	if arr == nil {
-		return e.EncodeNullArray()
-	}
-	if err := e.writeByte(byte(TypeArray)); err != nil {
+		_, err := e.writer.Write(nullArrayBytes)
 		return err
 	}
-	if _, err := e.writer.WriteString(strconv.Itoa(len(arr))); err != nil {
+
+	// Write header: *<len>\r\n
+	e.buf = e.buf[:0]
+	e.buf = append(e.buf, '*')
+	e.buf = strconv.AppendInt(e.buf, int64(len(arr)), 10)
+	e.buf = append(e.buf, '\r', '\n')
+
+	if _, err := e.writer.Write(e.buf); err != nil {
 		return err
 	}
-	if err := e.writeCRLF(); err != nil {
-		return err
-	}
+
+	// Encode each element
 	for _, elem := range arr {
 		if err := e.Encode(elem); err != nil {
 			return err
@@ -165,11 +123,43 @@ func (e *Encoder) EncodeArray(arr []Value) error {
 	return nil
 }
 
-func (e *Encoder) writeByte(b byte) error {
-	return e.writer.WriteByte(b)
+// Encode is the main entry point
+func (e *Encoder) Encode(v Value) error {
+	switch v.Type {
+	case TypeSimpleString:
+		return e.EncodeSimpleString(v.Str)
+	case TypeError:
+		return e.EncodeErrorString(v.Str)
+	case TypeInteger:
+		return e.EncodeInteger(v.Integer)
+	case TypeBulkString:
+		if v.Null {
+			_, err := e.writer.Write(nullBytes)
+			return err
+		}
+		return e.EncodeBulkString(v.Bulk)
+	case TypeArray:
+		if v.Null {
+			_, err := e.writer.Write(nullArrayBytes)
+			return err
+		}
+		return e.EncodeArray(v.Array)
+	default:
+		return errUnknownType
+	}
 }
 
-func (e *Encoder) writeCRLF() error {
-	_, err := e.writer.Write(crlf)
+// EncodeErrorString optimized
+func (e *Encoder) EncodeErrorString(s string) error {
+	e.buf = e.buf[:0]
+	e.buf = append(e.buf, '-')
+	e.buf = append(e.buf, s...)
+	e.buf = append(e.buf, '\r', '\n')
+	_, err := e.writer.Write(e.buf)
 	return err
+}
+
+// Flush writes any buffered data to the underlying io.Writer.
+func (e *Encoder) Flush() error {
+	return e.writer.Flush()
 }
