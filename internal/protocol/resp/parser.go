@@ -16,6 +16,8 @@ const (
 )
 
 // Parser reads and parses RESP values from an io.Reader.
+// This implements the Single Responsibility Principle (S in SOLID):
+// Its sole responsibility is protocol parsing. It contains no storage, network, or business logic.
 type Parser struct {
 	reader *bufio.Reader
 }

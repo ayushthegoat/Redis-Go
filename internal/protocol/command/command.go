@@ -9,6 +9,10 @@ import (
 )
 
 // Session represents the client connection session state.
+// This interface implements the Interface Segregation Principle (I in SOLID) and
+// the Dependency Inversion Principle (D in SOLID).
+// By programming to this segregated interface rather than a bloated concrete connection struct,
+// command handlers remain decoupled and have zero dependencies on network execution logic.
 type Session interface {
 	GetDB() int
 	SetDB(db int) error
@@ -27,6 +31,8 @@ type QueuedCommand struct {
 }
 
 // Storage represents the backend storage engine interface used by commands.
+// This abstraction decouples execution commands from the internal routing and sharding details,
+// adhering to the Interface Segregation Principle (ISP) by exposing only necessary data operations.
 type Storage interface {
 	ExecOnShard(ctx context.Context, key string, op func(s *shard.Shard) resp.Value) resp.Value
 	ExecOnShardIndex(ctx context.Context, idx int, op func(s *shard.Shard) resp.Value) resp.Value
@@ -44,6 +50,9 @@ type Storage interface {
 type Handler func(ctx context.Context, session Session, store Storage, args []resp.Value) resp.Value
 
 // Command represents a registered Redis command with its specification and handler.
+// This follows the Command Pattern: it encapsulates a request as an object,
+// supporting the Open/Closed Principle (O in SOLID) by allowing new commands to be
+// added without editing the parser or network execution loops.
 type Command struct {
 	Name     string
 	Handler  Handler

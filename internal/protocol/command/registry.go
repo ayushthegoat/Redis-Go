@@ -6,6 +6,9 @@ import (
 )
 
 // Registry manages all registered Redis commands.
+// This implements the Open/Closed Principle (O in SOLID):
+// The command registry is open for extension (we can add new commands at runtime)
+// but closed for modification (we don't need to rewrite the registry or server loop).
 type Registry struct {
 	mu       sync.RWMutex
 	commands map[string]*Command

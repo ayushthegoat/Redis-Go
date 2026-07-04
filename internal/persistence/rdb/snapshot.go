@@ -22,12 +22,20 @@ const (
 )
 
 // Saver coordinates the RDB background saving process.
+// LLD Design: Implements the "Atomic Temporary File Renaming" pattern.
+// To prevent snapshot file corruption due to a server crash during writing,
+// the writer worker dumps bytes into a temp file ("dump.rdb.tmp") and renames
+// it atomically to "dump.rdb" via OS-level Rename only after successful serialization.
+// Concurrency: Coordinates non-blocking background snapshotting without acquiring locks on shards.
+// It sends requests to the shards, which execute the "Chunking/Yielding" loop to stream
+// copies of data entries asynchronously.
 type Saver struct {
 	store commandStorageInterface
 }
 
 type commandStorageInterface interface {
 	GetShardCount() int
+	GetShardIndex(key string) int
 	ExecOnShardIndex(ctx context.Context, idx int, op func(s *shard.Shard) resp.Value) resp.Value
 }
 
@@ -235,8 +243,9 @@ func Load(targetPath string, store commandStorageInterface) error {
 			}
 		}
 
-				// Store in shard
-		store.ExecOnShardIndex(ctx, int(dbIdx), func(s *shard.Shard) resp.Value {
+		// Store in shard
+		shardIdx := store.GetShardIndex(key)
+		store.ExecOnShardIndex(ctx, shardIdx, func(s *shard.Shard) resp.Value {
 			s.SetObject(int(dbIdx), key, obj)
 			return resp.Value{}
 		})

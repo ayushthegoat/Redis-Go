@@ -25,11 +25,14 @@ func main() {
 	log.Printf("Initializing redis-go server...")
 
 	// 1. Initialize command registry
+	// SOLID: Instantiates command dependencies.
 	registry := command.NewRegistry()
 	command.RegisterServerCommands(registry)
 	data.RegisterStringCommands(registry)
+	data.RegisterListCommands(registry)
 
-	// Inject the real RDB saver constructor to avoid cyclic imports
+	// Inject the real RDB saver constructor to avoid cyclic imports.
+	// LLD Design: Dependency Injection / Constructor Injection hook.
 	command.NewRdbSaver = func(store command.Storage) command.RdbSaverInterface {
 		return rdb.NewSaver(store)
 	}
@@ -37,7 +40,11 @@ func main() {
 	// 2. Initialize sharded storage engine (16 shards)
 	store := shard.NewManager(16)
 
-	// 3. Recovery: Load RDB snapshot first, then replay AOF log
+	// 3. Recovery Lifecycle: Load RDB snapshot first, then replay AOF log.
+	// LLD Design: Data Recovery Lifecycle Pattern.
+	// We read the binary snapshot (RDB) first to load the base dataset state.
+	// Then, we play back the sequential write log (AOF) to restore any writes
+	// since the last snapshot was taken.
 	rdbPath := "dump.rdb"
 	aofPath := "appendonly.aof"
 

@@ -17,7 +17,11 @@ const (
 	TypeNull         Type = '_' // Used internally for Null Bulk String or Null Array
 )
 
-// Value represents a Redis Serialization Protocol (RESP) value.
+// Value represents any RESP parsed value or response payload.
+// LLD Design: Implements the Variant / Tagged Union Pattern in Go.
+// RESP supports different data types (Strings, Integers, Arrays, Errors, Nulls).
+// We represent them using a single Value struct with Type and Null tags,
+// which is memory efficient and avoids runtime type assertions.
 type Value struct {
 	Type    Type
 	Str     string

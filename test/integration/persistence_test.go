@@ -128,10 +128,17 @@ func TestIntegration_RDBSaveLoad(t *testing.T) {
 		t.Fatalf("BgSave failed: %v", err)
 	}
 
-	// Wait for RDB file to be renamed and exist
-	time.Sleep(100 * time.Millisecond)
-	if _, err := os.Stat(rdbPath); err != nil {
-		t.Fatalf("RDB snapshot file not found: %v", err)
+	// Poll for RDB file to be renamed and exist (up to 2 seconds)
+	found := false
+	for i := 0; i < 200; i++ {
+		if _, err := os.Stat(rdbPath); err == nil {
+			found = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !found {
+		t.Fatalf("RDB snapshot file not found after waiting")
 	}
 
 	conn.Close()

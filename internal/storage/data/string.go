@@ -123,6 +123,12 @@ func RegisterStringCommands(registry *command.Registry) {
 	})
 }
 
+// handleGet retrieves the value of a string key.
+// SOLID Design: Implements SRP (Single Responsibility) for key retrieval.
+// Concurrency Pattern: Execution Closure Delegation.
+// We pass an anonymous execution function (`func(s *shard.Shard)`) to the shard manager.
+// The manager routes this closure to the correct shard actor channel, ensuring
+// the query runs sequentially inside the shard goroutine, maintaining thread safety.
 func handleGet(ctx context.Context, session command.Session, store command.Storage, args []resp.Value) resp.Value {
 	key := args[0].ToString()
 	db := session.GetDB()

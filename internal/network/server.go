@@ -11,6 +11,13 @@ import (
 )
 
 // Server represents the Redis TCP server.
+// LLD Design: Decouples networking layer from execution logic.
+// Concurrency: Implements the "goroutine-per-connection" pattern.
+// Every accepted TCP connection is run in a separate concurrent goroutine.
+// We use sync.WaitGroup to safely track and wait for active client sessions
+// during graceful server shutdown.
+// SOLID: Satisfies the Single Responsibility Principle (SRP) by managing
+// only the TCP listener socket and lifecycle of network client sessions.
 type Server struct {
 	addr      string
 	listener  net.Listener

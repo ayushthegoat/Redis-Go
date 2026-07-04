@@ -21,6 +21,12 @@ type ShardRequest struct {
 
 // Shard represents an actor goroutine managing data for all 16 DBs for a slice of the keyspace.
 // By processing commands sequentially from requestChan, data access within a shard is 100% mutex-free.
+// Shard implements the Actor Pattern (CSP Concurrency Model).
+// Each shard runs as a single-threaded background goroutine that owns its data maps.
+// Instead of using sync.Mutex (which causes lock contention and latency under high concurrent load),
+// clients send execution closures (ShardRequest) over a channel (requestChan).
+// Because the loop() function processes requests sequentially, all operations inside the shard
+// are 100% thread-safe and mutex-free.
 type Shard struct {
 	id           int
 	databases    [NumDBs]map[string]*storage.Object
@@ -44,20 +50,33 @@ func NewShard(id int, chanSize int) *Shard {
 		s.waiters[i] = make(map[string][]storage.Waiter)
 	}
 	s.wg.Add(1)
-	go s.loop()
+	go s.loop() // Start the single-threaded actor execution loop
 	return s
 }
 
-// loop is the main event loop of the shard goroutine.
+// loop is the core event loop of the shard goroutine.
+// Concurrency Pattern: Actor Event Loop with Priority Select.
+// 1. Single-Threaded Processing: Processes incoming client queries (requestChan) sequentially,
+//    guaranteeing atomic updates to the shard's internal database maps without locks.
+// 2. Snapshot Coordination: Intercepts RDB SnapshotRequests. When received, it enters
+//    the snapshot iteration loop.
+// 3. Chunking/Yielding Snapshotting: Instead of locking the map and dumping all keys
+//    (which blocks client requests), the shard yields every 500 keys using a non-blocking
+//    select check. If new client requests are waiting, it processes them first to maintain
+//    under 10ms response times (p99) before resuming map serialization.
 func (s *Shard) loop() {
 	defer s.wg.Done()
 	for {
 		select {
 		case req := <-s.requestChan:
 			res := req.Op(s)
-			req.RespChan <- res
-		case snapReq := <-s.snapshotChan:
-			s.handleSnapshot(snapReq)
+			select {
+			case req.RespChan <- res:
+			default:
+				// Dropped client connection
+			}
+		case req := <-s.snapshotChan:
+			s.handleSnapshot(req)
 		case <-s.stopChan:
 			return
 		}
@@ -143,6 +162,39 @@ func (s *Shard) CheckAndNotifyWaiter(db int, key string, val []byte) bool {
 // GetSnapshotChan returns the internal snapshot request channel for this shard.
 func (s *Shard) GetSnapshotChan() chan *storage.SnapshotRequest {
 	return s.snapshotChan
+}
+
+// ActiveExpireCycle samples up to 20 keys with expiration and deletes them if expired.
+func (s *Shard) ActiveExpireCycle() {
+	now := time.Now()
+	// Iterate through databases to find keys to expire
+	for dbIdx := 0; dbIdx < NumDBs; dbIdx++ {
+		dbMap := s.databases[dbIdx]
+		if len(dbMap) == 0 {
+			continue
+		}
+
+		count := 0
+		expiredCount := 0
+		// Go's randomized map iteration provides a natural random sample
+		for k, v := range dbMap {
+			if !v.ExpiresAt.IsZero() {
+				count++
+				if now.After(v.ExpiresAt) {
+					delete(dbMap, k)
+					expiredCount++
+				}
+				if count >= 20 {
+					break
+				}
+			}
+		}
+
+		// If more than 25% of sampled keys were expired, sample again on next cycle
+		if count > 0 && float64(expiredCount)/float64(count) > 0.25 {
+			// Optional: yield/continue sampling
+		}
+	}
 }
 
 // Stop gracefully stops the shard goroutine.

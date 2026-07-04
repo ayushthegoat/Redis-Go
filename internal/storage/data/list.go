@@ -514,6 +514,17 @@ func handleBRPop(ctx context.Context, session command.Session, store command.Sto
 	return handleBlockingPop(ctx, session, store, args, false)
 }
 
+// handleBlockingPop implements the core logic for BLPOP and BRPOP.
+// Concurrency Pattern: Deferred Execution Wait-Queue.
+// 1. Shard-Boundary Validation: Validates that all target keys hash to the same storage shard index.
+//    This prevents cross-shard coordinate locking issues.
+// 2. Immediate Check: Performs a non-blocking scan on the shard database map. If an element
+//    is already present on any of the target lists, it pops it immediately and returns.
+// 3. Blocking Waiter Registration: If all target lists are empty, it generates a response channel,
+//    combines it with the client context (with timeout), and registers this Waiter struct on the shard.
+// 4. Thread-Safe Pipe: The execution goroutine yields, waiting on either the response channel
+//    or a context timeout. If another client pushes to the list, the shard delivers the value
+//    directly to the blocked client's channel, ensuring zero database overhead.
 func handleBlockingPop(ctx context.Context, session command.Session, store command.Storage, args []resp.Value, isLeft bool) resp.Value {
 	db := session.GetDB()
 	numKeys := len(args) - 1

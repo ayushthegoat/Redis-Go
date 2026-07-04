@@ -13,7 +13,12 @@ var (
 	nullArray = []byte("*-1\r\n")
 )
 
-// Encoder encodes RESP values and writes them to an underlying writer.
+// Encoder writes RESP values to an io.Writer.
+// LLD Design: Implements Buffered Serialized Stream Writing.
+// To maximize I/O performance and minimize system calls (write syscalls),
+// the encoder buffers outgoing RESP bytes using bufio.Writer and flushes them
+// to the network socket in one batch at the end of each command execution.
+// SOLID: Adheres to SRP by handling only formatting/serialization.
 type Encoder struct {
 	writer *bufio.Writer
 }

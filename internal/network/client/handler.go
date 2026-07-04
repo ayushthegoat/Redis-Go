@@ -14,6 +14,10 @@ import (
 )
 
 // Session manages the state and execution loop for a single connected client.
+// LLD Design: Encapsulates connection-specific transaction state (inMulti, queued commands),
+// selected database index, and subscription state.
+// OOP: Restricts direct access to connection state via getter/setter methods.
+// SOLID: Complies with SRP by managing only client session states and routing.
 type Session struct {
 	conn       net.Conn
 	db         int

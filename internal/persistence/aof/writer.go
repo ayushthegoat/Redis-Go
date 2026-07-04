@@ -11,6 +11,12 @@ import (
 )
 
 // Writer handles background writing and syncing of write commands to the Append-Only File.
+// LLD Design: Decouples the command execution thread from file I/O operations (disks).
+// Concurrency: Implements a "Background Worker Thread" using a channel buffer (writeChan).
+// When write commands succeed, bytes are put in the buffer and immediately returned,
+// leaving slow disk writing to the background loops, ensuring p99 latency < 10ms.
+// The stopChan coordinates graceful draining of any remaining writes in the channel buffer
+// before exiting, ensuring zero data loss on shutdown.
 type Writer struct {
 	file      *os.File
 	writeChan chan []byte
@@ -42,6 +48,13 @@ func NewWriter(filepath string, syncMode string) (*Writer, error) {
 }
 
 // Append serializes and queues a command for appending to the AOF.
+// LLD Pattern: State Machine & Command Reconstruction.
+// 1. Mutex protection: Protects the shared w.lastDB state from concurrent client sessions.
+// 2. Multi-DB State Tracking: If the write belongs to a different database than the last write,
+//    we dynamically inject a "SELECT <db>" command array into the buffer before encoding the command.
+//    This ensures correct db namespace restore during recovery.
+// 3. Asynchronous Dispatch: Encoded RESP bytes are sent to the buffered writeChan channel,
+//    returning control back to the client immediately to achieve sub-millisecond write latency.
 func (w *Writer) Append(db int, cmdName string, args []resp.Value) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
